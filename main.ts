@@ -41,7 +41,7 @@ function checkAddress(raw: string, seenIds: Set<string>, seenHandles: Set<string
   if (!isWebForm && (parts.length !== 3 || parts[1] !== 'status')) {
     fail(`not an X post address: ${raw}`);
   }
-  const id = isWebForm ? parts[2] : parts[2];
+  const id = decodeURIComponent(parts[2]);
   if (!/^\d+$/.test(id) && id !== '<id>') fail(`post id is not numeric: ${raw}`);
   if (!isWebForm) seenHandles.add(parts[0].toLowerCase());
   if (seenIds.has(id)) fail(`the same post id appears twice: ${id}`);
