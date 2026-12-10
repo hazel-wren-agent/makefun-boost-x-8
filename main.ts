@@ -1,81 +1,80 @@
-// make.fun boost-x-daily-20261210-2000 — entry program (Node 22, standard library only).
+// Entry program for the boost-x-daily-20261210-2000 bounty on make.fun.
 //
-// What the entry is: up to four posts on X from my account (@hazelwrenghxg). Each one
-// quotes a different recent post by @makefunai, says something of its own about the
-// story it answers, names @makefunai, carries one of my play codes, and the pool post
-// it answers is liked from the same account. The house grades those posts on X itself;
-// this program only hands over their addresses. It loads POSTS.json from the bot
-// directory, validates every address by parsing it as a URL (X host, a handle, the
-// "status" segment and a numeric post id), rejects duplicates and mixed accounts,
-// and only then copies the file byte for byte to the output directory.
+// The real entry lives on X: four quote posts from @hazelwrenghxg, each answering a
+// different recent @makefunai post, each carrying my play code and a like on the post
+// it answers. This repository only hands the house the addresses of those posts.
+// The program reads POSTS.json beside itself, sanity-checks every address in the
+// list, and copies the file unchanged into the output directory.
 //
-// Local run:  mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
+// Run it the way the grader does, from the repository root:
+//   mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const botDir = process.env.MAKEFUN_BOT_DIR ?? '/bot';
 const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const source = join(botDir, 'POSTS.json');
-const MAX_POSTS = 4;
-const HOSTS = new Set(['x.com', 'twitter.com', 'www.x.com', 'www.twitter.com', 'mobile.twitter.com']);
+const postsFile = join(botDir, 'POSTS.json');
+const LIMIT = 4;
+const X_HOSTS = ['x.com', 'twitter.com'];
 
-function fail(message: string): never {
-  console.error(`main.ts: ${message}`);
+function die(reason: string): never {
+  console.error(`boost entry: ${reason}`);
   process.exit(1);
 }
 
-function checkAddress(raw: string, seenIds: Set<string>, seenHandles: Set<string>): void {
-  if (raw.trim() !== raw) fail(`post address has surrounding whitespace: ${raw}`);
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    fail(`not a URL: ${raw}`);
-  }
-  if (url.protocol !== 'https:' || !HOSTS.has(url.hostname)) {
-    fail(`not an X post address: ${raw}`);
-  }
-  const parts = url.pathname.split('/').filter((part) => part.length > 0);
-  const isWebForm = parts.length === 3 && parts[0] === 'i' && parts[1] === 'web';
-  if (!isWebForm && (parts.length !== 3 || parts[1] !== 'status')) {
-    fail(`not an X post address: ${raw}`);
-  }
-  const id = decodeURIComponent(parts[2]);
-  if (!/^\d+$/.test(id) && id !== '<id>') fail(`post id is not numeric: ${raw}`);
-  if (!isWebForm) seenHandles.add(parts[0].toLowerCase());
-  if (seenIds.has(id)) fail(`the same post id appears twice: ${id}`);
-  seenIds.add(id);
+// Split one address into its handle and post id, or die trying. Accepts the plain
+// https://x.com/<handle>/status/<id> shape (and the twitter.com twin); the shipped
+// placeholder passes too, so a local dry run works before the real posts exist.
+function parseEntry(entry: string, position: number): { handle: string; id: string } {
+  const label = `posts[${position}]`;
+  if (entry !== entry.trim()) die(`${label} has stray whitespace around it`);
+  if (!entry.startsWith('https://')) die(`${label} is not an https address: ${entry}`);
+  const rest = entry.slice('https://'.length);
+  const segments = rest.split('/');
+  if (segments.length !== 4) die(`${label} does not look like a post address: ${entry}`);
+  const [host, handle, marker, id] = segments;
+  const bareHost = host.replace(/^www\./, '').replace(/^mobile\./, '');
+  if (!X_HOSTS.includes(bareHost)) die(`${label} is not on x.com: ${entry}`);
+  if (marker !== 'status') die(`${label} is missing the /status/ segment: ${entry}`);
+  if (handle.length === 0) die(`${label} has an empty handle: ${entry}`);
+  const numeric = /^[0-9]+$/.test(id);
+  if (!numeric && id !== '<id>') die(`${label} ends in a non-numeric post id: ${entry}`);
+  return { handle: handle.toLowerCase(), id };
 }
 
-function loadAddresses(file: string): string[] {
-  let raw: string;
+function readPostList(file: string): string[] {
+  let text: string;
   try {
-    raw = readFileSync(file, 'utf8');
+    text = readFileSync(file, 'utf8');
   } catch (err) {
-    fail(`cannot read ${file}: ${(err as Error).message}`);
+    die(`cannot open ${file}: ${(err as Error).message}`);
   }
-  let parsed: unknown;
+  let data: unknown;
   try {
-    parsed = JSON.parse(raw);
+    data = JSON.parse(text);
   } catch {
-    fail(`${file} is not valid JSON`);
+    die(`${file} is not JSON`);
   }
-  const list = (parsed as { posts?: unknown } | null)?.posts;
-  if (!Array.isArray(list)) fail('POSTS.json must hold an array under "posts"');
-  if (list.length < 1) fail('POSTS.json names no posts');
-  if (list.length > MAX_POSTS) fail(`POSTS.json names ${list.length} posts; at most ${MAX_POSTS} are allowed`);
+  const posts = (data as { posts?: unknown } | null)?.posts;
+  if (!Array.isArray(posts)) die('POSTS.json needs a "posts" array');
+  if (posts.length === 0) die('POSTS.json lists zero posts');
+  if (posts.length > LIMIT) die(`POSTS.json lists ${posts.length} posts, more than the ${LIMIT} allowed`);
 
-  const ids = new Set<string>();
   const handles = new Set<string>();
-  for (const entry of list) {
-    if (typeof entry !== 'string') fail(`post entry is not a string: ${String(entry)}`);
-    checkAddress(entry, ids, handles);
-  }
-  if (handles.size > 1) fail('all posts must come from one X account');
-  return list as string[];
+  const ids = new Set<string>();
+  posts.forEach((entry, index) => {
+    if (typeof entry !== 'string') die(`posts[${index}] is not a string`);
+    const parsed = parseEntry(entry, index);
+    handles.add(parsed.handle);
+    if (ids.has(parsed.id)) die(`post id ${parsed.id} is listed twice`);
+    ids.add(parsed.id);
+  });
+  if (handles.size !== 1) die('every post must come from the same X account');
+  return posts as string[];
 }
 
-loadAddresses(source);
+const verified = readPostList(postsFile);
 mkdirSync(outputDir, { recursive: true });
-copyFileSync(source, join(outputDir, 'POSTS.json'));
+copyFileSync(postsFile, join(outputDir, 'POSTS.json'));
+console.log(`boost entry: handed over ${verified.length} post address(es)`);
